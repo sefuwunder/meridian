@@ -12,6 +12,7 @@ import {
   getTransforms, transformsFor, findTransform,
   type EntityType,
 } from "./transforms";
+import { probeKeySource } from "./sources";
 
 // ---------- entity model ----------
 
@@ -52,9 +53,9 @@ test("detectEntityType: ip, email, phone, url, domain, netblock, fallback", () =
 
 // ---------- transform registry ----------
 
-test("registry: 35 transforms, all well-formed", async () => {
+test("registry: 36 transforms, all well-formed", async () => {
   const ts = await getTransforms();
-  expect(ts.length).toBe(35);
+  expect(ts.length).toBe(36);
   const keys = new Set<string>();
   for (const t of ts) {
     expect(t.key.length).toBeGreaterThan(0);
@@ -101,6 +102,7 @@ const EXPECTED_BUSINESS_TRANSFORMS = [
   "company-sudokn", "company-traderegister", "company-opencograph",
   "domain-opencograph", "location-places",
   "company-companyregistry", "company-wsystem", "company-regbase",
+  "company-balticfirms",
   "ip-vpndetection", "wallet-fills", "wallet-helius",
   "company-patents",
   "company-vendorhistory", "company-cdr",
@@ -122,7 +124,7 @@ test("company-cyprus: temporarily disabled, not offered, code intact", async () 
   // Registry still holds it (re-enable = drop one field), but no surface
   // offers it and no run can reach the dead endpoint.
   const all = await getTransforms();
-  expect(all.length).toBe(35);
+  expect(all.length).toBe(36);
   const cy = all.find((t) => t.key === "company-cyprus")!;
   expect(cy.disabled).toMatch(/HTTP 404 since 2026-10-26/);
   expect(cy.inputTypes).toContain("company");
@@ -1809,4 +1811,153 @@ test("email-orelys: 429 → rate-limit note, no throw", async () => {
   const r = await t.run({ ...orelysSeed }, {});
   expect(r.entities).toEqual([]);
   expect(r.note).toMatch(/rate limit/);
+});
+
+// ---------- company-balticfirms (search fixture mirrors the LIVE row
+// verified 2026-12-17 from balticfirms.eu: MAXIMA LT, UAB; company_roles
+// envelope {company, section, total, data[]} also live-verified — the
+// probe company had zero owner companies, so role-row fields follow the
+// documented naming with defensive aliases in the transform) ----------
+
+function balticStub(calls: { url: string; headers: any }[]) {
+  (globalThis as any).fetch = async (url: string | URL, opts?: any) => {
+    const u = String(url);
+    calls.push({ url: u, headers: opts?.headers || {} });
+    let body: any;
+    if (u.includes("/company_roles")) {
+      body = {
+        company: { id: "123033512", country: "lt", url: "https://www.balticfirms.eu/en/company/lt/123033512-maxima-lt-uab" },
+        section: "company_roles", total: 1, total_capped: false, next_cursor: null,
+        page_max: 100, closed: null, withheld: 0, withheld_reason: null, sources: [],
+        data: [
+          { id: "121960495", country: "lt", name: "MAXIMA GRUPĖ, UAB", role: "shareholder", share_pct: 100, url: "https://www.balticfirms.eu/en/company/lt/121960495-maxima-grupe-uab" },
+        ],
+      };
+    } else if (u.includes("Zzznothing")) {
+      body = { count: 0, total_count: 0, total_exact: true, next_cursor: null, data: [] };
+    } else {
+      body = {
+        count: 1, total_count: 1, total_exact: true, next_cursor: null,
+        data: [
+          {
+            id: "123033512", country: "lt", name: "MAXIMA LT, UAB", status: "active",
+            address: "Vilnius, Naugarduko g. 84, LT-03160", founded: "1995-03-17",
+            type: "llc", vat_codes: ["LT230335113"],
+            industry: "Non-specialised retail sale of predominately food, beverages or tobacco",
+            nace_codes: [{ code: "47.11" }],
+            financials: { revenue: 2328765000, profit: 152707000, year: "2025" },
+            employees: 10825, employees_period: "2026-10", inactive_date: null,
+            city: "Vilnius", region: "Vilnius County", primary_nace: "47.11",
+            status_code: "active", legal_form: "llc",
+            legal_form_label: "Private limited company", previous_name: null,
+            postal_code: "LT-03160", lei: "5493007D2YXLO6TC8Q81", lei_status: "issued",
+            datasets: ["lt_jar_addresses", "lt_jar_registered"],
+            url: "https://www.balticfirms.eu/en/company/lt/123033512-maxima-lt-uab",
+          },
+        ],
+      };
+    }
+    return { ok: true, status: 200, json: async () => body } as any;
+  };
+}
+
+const balticSeed = { id: "company:maxima-lt", type: "company", value: "Maxima LT", label: "Maxima LT", properties: {}, source: "s" } as const;
+
+test("company-balticfirms: company + address + owner company, attribution, entity-level only", async () => {
+  const calls: { url: string; headers: any }[] = [];
+  balticStub(calls);
+  const t = (await findTransform("company-balticfirms"))!;
+  expect(t.inputTypes).toContain("company");
+  expect(t.business).toBe(true);
+  expect(t.needsKey).toBe("balticfirms");
+  const r = await t.run({ ...balticSeed }, {});
+  const comp = r.entities.find((e) => e.type === "company" && e.value === "MAXIMA LT, UAB");
+  expect(comp).toBeTruthy();
+  expect(comp?.properties.status).toBe("active");
+  expect(comp?.properties.country).toBe("LT");
+  expect(comp?.properties.registry_id).toBe("123033512");
+  expect(comp?.properties.legal_form).toBe("Private limited company");
+  expect(comp?.properties.vat_id).toBe("LT230335113");
+  expect(comp?.properties.nace).toBe("47.11");
+  expect(comp?.properties.employees).toBe("10825");
+  expect(comp?.properties.founded).toBe("1995-03-17");
+  expect(comp?.properties.lei).toBe("5493007D2YXLO6TC8Q81");
+  expect(comp?.properties.revenue_eur).toBe("2328765000");
+  expect(comp?.properties.revenue_year).toBe("2025");
+  expect(comp?.properties.registry_source).toContain("lt_jar_registered");
+  expect(comp?.url).toContain("balticfirms.eu/en/company/lt/123033512");
+  const loc = r.entities.find((e) => e.type === "location");
+  expect(loc?.value).toBe("Vilnius, Naugarduko g. 84, LT-03160");
+  expect(loc?.properties.city).toBe("Vilnius");
+  expect(loc?.properties.postal).toBe("LT-03160");
+  expect(r.links.find((l) => l.to === loc!.id)?.label).toBe("located at");
+  const owner = r.entities.find((e) => e.type === "company" && e.value === "MAXIMA GRUPĖ, UAB");
+  expect(owner).toBeTruthy();
+  expect(owner?.properties.role).toBe("shareholder");
+  expect(owner?.properties.share_pct).toBe("100");
+  expect(owner?.properties.registry_id).toBe("121960495");
+  expect(r.links.find((l) => l.to === owner!.id)?.label).toBe("owned/controlled by (shareholder)");
+  // Attribution on every emitted entity (Terms pt 7).
+  for (const e of r.entities) expect(e.properties.via).toMatch(/Baltic Firms/);
+  expect(r.note).toMatch(/1 companies, 1 addresses, 1 owner companies/);
+  expect(r.note).toMatch(/keyless trial 3\/day/);
+  // Entity-level only: exactly search + company_roles, never person data.
+  expect(calls.length).toBe(2);
+  expect(calls[0].url).toContain("/api/v1/companies?q=Maxima%20LT&limit=5");
+  expect(calls[1].url).toContain("/api/v1/companies/lt/123033512/company_roles");
+  for (const c of calls) {
+    expect(c.url).not.toContain("person_roles");
+    expect(c.url).not.toContain("contacts");
+    expect(c.headers["X-API-Key"]).toBeUndefined(); // keyless: no header sent
+  }
+});
+
+test("company-balticfirms: configured key sent as X-API-Key header", async () => {
+  const calls: { url: string; headers: any }[] = [];
+  balticStub(calls);
+  const t = (await findTransform("company-balticfirms"))!;
+  const r = await t.run({ ...balticSeed }, { balticfirms: "test-key-123" });
+  expect(calls.length).toBe(2);
+  for (const c of calls) expect(c.headers["X-API-Key"]).toBe("test-key-123");
+  expect(r.note).not.toMatch(/keyless trial/);
+});
+
+test("company-balticfirms: no matches → empty, not failed", async () => {
+  const calls: { url: string; headers: any }[] = [];
+  balticStub(calls);
+  const t = (await findTransform("company-balticfirms"))!;
+  const r = await t.run({ ...balticSeed, value: "Zzznothing Corp" }, {});
+  expect(r.entities).toEqual([]);
+  expect(r.note).toMatch(/no Baltic Firms matches/);
+  expect(calls.length).toBe(1); // no roles fetch without a match
+});
+
+test("company-balticfirms: quota 429 → clear note pointing at Settings → Keys", async () => {
+  (globalThis as any).fetch = async () => ({ ok: false, status: 429, json: async () => ({}) }) as any;
+  const t = (await findTransform("company-balticfirms"))!;
+  const r = await t.run({ ...balticSeed }, {});
+  expect(r.entities).toEqual([]);
+  expect(r.note).toMatch(/quota\/rate limit \(HTTP 429\)/);
+  expect(r.note).toMatch(/Settings → Keys/);
+  expect(r.note).toMatch(/100\/month/);
+});
+
+test("company-balticfirms: short query → graceful empty (min 3 chars), no fetch", async () => {
+  stubFetch(() => { throw new Error("should not fetch for a short query"); });
+  const t = (await findTransform("company-balticfirms"))!;
+  const r = await t.run({ ...balticSeed, value: "AB" }, {});
+  expect(r.entities).toEqual([]);
+  expect(r.note).toMatch(/too short/);
+});
+
+test("probeKeySource(BALTICFIRMS_API_KEY) authenticates via X-API-Key header", async () => {
+  (globalThis as any).fetch = async (url: string, init?: any) => {
+    expect(String(url)).toBe("https://www.balticfirms.eu/api/v1/companies?country=lt&limit=1");
+    expect(init?.headers?.["X-API-Key"]).toBe("probe-key");
+    return { ok: true, status: 200, json: async () => ({ count: 1, total_count: 232882, data: [{}] }) } as any;
+  };
+  const r = await probeKeySource("BALTICFIRMS_API_KEY", "probe-key");
+  expect(r.ok).toBe(true);
+  expect(r.detail).toMatch(/authenticated/);
+  expect(r.detail).toMatch(/232882/);
 });

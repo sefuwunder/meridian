@@ -4,10 +4,10 @@ Start from any entity — a domain, an IP, a company name, a person — and grow
 an investigation graph by running **transforms**. Each transform takes one
 entity and fans out into new entities connected by labeled links, Maltego-style.
 
-`meridian` ships **35 transforms** over free and keyless sources (Shodan
+`meridian` ships **36 transforms** over free and keyless sources (Shodan
 InternetDB, Cert Spotter, mnemonic passive DNS, IPQuery, urlscan.io, GLEIF,
-TradeRegister.fi, Open Company Graph, SEC EDGAR, OpenAlex, OpenFEC, OpenStreetMap, adsb.lol, CompanyRegistryAPI.com, W System, RegBase, crt.name, VPNDetection, Ironflow, FreeSpy, Vendor History, Captain Drawdown, Orelys) plus four keyed ones
-(Exa web search, Parallel FindAll, Helius Solana scan, PatentRef — keys on the Keys screen, never committed; OpenAlex takes an optional free key that raises its allowance).
+TradeRegister.fi, Open Company Graph, SEC EDGAR, OpenAlex, OpenFEC, OpenStreetMap, adsb.lol, CompanyRegistryAPI.com, W System, RegBase, crt.name, VPNDetection, Ironflow, FreeSpy, Vendor History, Captain Drawdown, Orelys, Baltic Firms) plus four keyed ones
+(Exa web search, Parallel FindAll, Helius Solana scan, PatentRef — keys on the Keys screen, never committed; OpenAlex and Baltic Firms take optional free keys that raise their allowances — Baltic Firms runs keyless on a 3/day trial, 100/month with the free key).
 A unified **entity search** sits in the top bar: type anything, the type is
 auto-detected (IP, email, phone, URL, domain…), and results drop straight onto
 the graph. Everything persists in SQLite; investigations export as JSON.
@@ -34,7 +34,8 @@ only (last 4 chars) and has a per-key live test.
 OCCRP_API_KEY=...    # free account at data.occrp.org — activates the OCCRP Aleph collector
 OPENFEC_API_KEY=...  # free personal key at api.open.fec.gov — raises OpenFEC from 30/hr to 1,000/hr
 EXA_API_KEY=...               # free key at dashboard.exa.ai — activates the Exa web-search source
-PARALLEL_API_KEY=...               # free key at dashboard.exa.ai — activates the Exa web-search source
+PARALLEL_API_KEY=...   # API key at platform.parallel.ai — activates the Parallel web-search source
+BALTICFIRMS_API_KEY=... # free key by email at balticfirms.eu/en/developers — raises Baltic Firms from 3/day trial to 100/month
 ```
 
 Type a seed — `example.com`, `8.8.8.8`, `Acme Corp`, `Marie Curie` — pick the
@@ -231,6 +232,7 @@ document 📄, analyst note 📝. Entity ids are deterministic
 | `company-companyregistry` | company | company registers in ~100 countries, officers (CompanyRegistryAPI.com / Coragrid, keyless) |
 | `company-wsystem` | company | EU company registry: street address, VAT ID, LEI (W System, keyless) |
 | `company-regbase` | company | Ed25519-signed Japan verification record by 13-digit corporate number (RegBase, keyless) |
+| `company-balticfirms` | company | LT/LV/EE official company registers: status, VAT ID, LEI, registered address, owning/controlling companies — entity-level only, no person officers/contacts (Baltic Firms; keyless 3/day trial, free key 100/month) |
 | `company-patents` | company 🔑 | US patents granted to this assignee (PatentRef, keyed-free, 1,000 req/mo) |
 | `company-papers` | company | papers from this organisation's researchers (OpenAlex institutions + works; free key optional) |
 | `company-vendorhistory` | company | breach notices, SEC 8-K cyber filings, ransomware claims (flagged unconfirmed), CISA KEV flaws (Vendor History, CC BY 4.0; 255 tracked vendors — empty means 'not tracked') |

@@ -2646,6 +2646,182 @@ defs.push(await safeRun(
   }
 ));
 
+  // ---------- company → Baltic registers (Baltic Firms) ----------
+  // LT/LV/EE official company registers joined (balticfirms.eu; 828,713
+  // active companies, data release 2026-12-11). Verified live 2026-12-17
+  // from this machine: server-side GET with the meridian-osint UA returns
+  // 200 JSON (the scout's text-fetch 403 does not apply server-side);
+  // search rows carry name/status/address/city/region/postal_code/
+  // vat_codes/lei/nace_codes/employees/financials/previous_name/url, and
+  // /companies/{country}/{id}/company_roles returns {company, section,
+  // total, data[]} (empty for the live probe company).
+  // ENTITY-LEVEL SECTIONS ONLY (user scope, 2026-12-17): company search,
+  // registered address → location, company_roles (owning/controlling
+  // COMPANIES) → company entities. person_roles (natural-person officers/
+  // shareholders) and contacts are NEVER requested.
+  // Keyed-free: free key by email registration, 100 req/month, sent as
+  // the X-API-Key header (developers page); keyless trial 3 req/day/IP.
+  // needsKey "balticfirms" wires the key through when configured and the
+  // transform works keyless without it. Quota is tiny, so company_roles
+  // is fetched for the top match only (search + roles = 2 requests).
+  // Attribution to Baltic Firms + original register source is required
+  // (Terms pt 7) — carried in `via` on every emitted entity.
+  // [address-data] — registered street addresses emitted as locations.
+  defs.push(await safeRun(
+    {
+      key: "company-balticfirms", label: "Baltic company registry · Baltic Firms",
+      description: "Lithuania/Latvia/Estonia official company registers via Baltic Firms [address-data]: status, legal form, VAT ID, LEI, industry, employees, registered address, owning/controlling companies. Entity-level sections only — no natural-person officers or contacts. Works keyless on a 3/day trial; a free key in Settings → Keys raises it to 100/month. Attribution: Baltic Firms + original register.",
+      inputTypes: ["company"],
+      business: true,
+      needsKey: "balticfirms",
+    },
+    async (e, keys) => {
+      const q = e.value.trim().slice(0, 64);
+      if (q.length < 3)
+        return { entities: [], links: [], note: "company name too short for Baltic Firms search (min 3 characters)" };
+      const apiKey = (keys.balticfirms || "").trim();
+      const opts: RequestInit = apiKey ? { headers: { "X-API-Key": apiKey } } : {};
+      const quotaNote = (status: string) =>
+        `Baltic Firms quota/rate limit (HTTP ${status}) — keyless trial is 3 requests/day; add the free key (100/month, email registration at balticfirms.eu/en/developers) in Settings → Keys`;
+      let s: any;
+      try {
+        s = await fetchJson(
+          `https://www.balticfirms.eu/api/v1/companies?q=${encodeURIComponent(q)}&limit=5`, opts, 25000);
+      } catch (err: any) {
+        const m = /HTTP (429|403)/.exec(String(err?.message || ""));
+        if (m) return { entities: [], links: [], note: quotaNote(m[1]) };
+        throw err;
+      }
+      const results = Array.isArray(s?.data) ? s.data : [];
+      if (!results.length)
+        return { entities: [], links: [], note: `no Baltic Firms matches for "${q}" (LT/LV/EE registers)` };
+      const entities: Entity[] = [], links: Elink[] = [];
+      const seenCompanies = new Set<string>();
+      const seenPlaces = new Set<string>();
+      let companyCount = 0, locationCount = 0, ownerCount = 0;
+      let topMatch: { ent: Entity; country: string; id: string } | null = null;
+      for (const r of results.slice(0, 5)) {
+        const name = String(r?.name || "").slice(0, 90);
+        const country = String(r?.country || "").trim().toLowerCase();
+        const regId = String(r?.id || "").trim();
+        if (!name) continue;
+        const dedupKey = regId ? `${country}:${regId}` : name.toLowerCase();
+        if (seenCompanies.has(dedupKey)) continue;
+        seenCompanies.add(dedupKey);
+        const status = String(r?.status || r?.status_code || "").trim();
+        const legalForm = String(r?.legal_form_label || r?.legal_form || r?.type || "").trim();
+        const vatId = (Array.isArray(r?.vat_codes) ? r.vat_codes : [])
+          .map((x: any) => String(x || "").trim()).find(Boolean) || "";
+        const industry = String(r?.industry || "").trim();
+        const nace = String(r?.primary_nace || "").trim();
+        const employees = r?.employees != null && String(r.employees).trim() !== ""
+          ? String(r.employees).trim() : "";
+        const founded = String(r?.founded || "").slice(0, 10);
+        const previousName = String(r?.previous_name || "").trim();
+        const lei = String(r?.lei || "").trim();
+        const revenue = Number(r?.financials?.revenue);
+        const revenueYear = String(r?.financials?.year || "").trim();
+        const datasets = (Array.isArray(r?.datasets) ? r.datasets : [])
+          .map((x: any) => String(x)).filter(Boolean);
+        const props: Record<string, string> = {
+          ...(status ? { status } : {}),
+          ...(country ? { country: country.toUpperCase() } : {}),
+          ...(regId ? { registry_id: regId } : {}),
+          ...(legalForm ? { legal_form: legalForm.slice(0, 80) } : {}),
+          ...(vatId ? { vat_id: vatId } : {}),
+          ...(industry ? { industry: industry.slice(0, 120) } : {}),
+          ...(nace ? { nace } : {}),
+          ...(employees ? { employees } : {}),
+          ...(founded ? { founded } : {}),
+          ...(previousName ? { previous_name: previousName.slice(0, 90) } : {}),
+          ...(lei ? { lei } : {}),
+          ...(Number.isFinite(revenue) ? { revenue_eur: String(revenue) } : {}),
+          ...(Number.isFinite(revenue) && revenueYear ? { revenue_year: revenueYear } : {}),
+          ...(datasets.length ? { registry_source: datasets.slice(0, 6).join(", ").slice(0, 160) } : {}),
+          via: "Baltic Firms (balticfirms.eu) — LT/LV/EE official registers",
+        };
+        const pageUrl = String(r?.url || "").trim();
+        const compEnt = mkEntity("company", name, "balticfirms", {
+          properties: props,
+          url: pageUrl || undefined,
+        });
+        entities.push(compEnt);
+        links.push({ from: e.id, to: compEnt.id, label: "registered as" });
+        companyCount++;
+        if (!topMatch && country && regId) topMatch = { ent: compEnt, country, id: regId };
+        const address = String(r?.address || "").trim();
+        if (address && !seenPlaces.has(address.toLowerCase())) {
+          seenPlaces.add(address.toLowerCase());
+          const city = String(r?.city || "").trim();
+          const region = String(r?.region || "").trim();
+          const postal = String(r?.postal_code || "").trim();
+          entities.push(mkEntity("location", address, "balticfirms", {
+            label: address.slice(0, 80),
+            properties: {
+              ...(city ? { city } : {}),
+              ...(region ? { region } : {}),
+              ...(postal ? { postal } : {}),
+              ...(country ? { country: country.toUpperCase() } : {}),
+              via: "Baltic Firms (balticfirms.eu) — LT/LV/EE official registers",
+            },
+          }));
+          links.push({ from: compEnt.id, to: entityId("location", address), label: "located at" });
+          locationCount++;
+        }
+      }
+      // Owning/controlling companies for the top match only (quota).
+      // company_roles is entity-level by definition; person_roles and
+      // contacts are never requested (user scope).
+      let rolesNote = "";
+      if (topMatch) {
+        let roles: any = null;
+        try {
+          roles = await fetchJson(
+            `https://www.balticfirms.eu/api/v1/companies/${encodeURIComponent(topMatch.country)}/${encodeURIComponent(topMatch.id)}/company_roles`,
+            opts, 25000);
+        } catch (err: any) {
+          const m = /HTTP (429|403)/.exec(String(err?.message || ""));
+          rolesNote = m
+            ? " — owner lookup hit the quota; add the free key in Settings → Keys"
+            : " — owner lookup failed";
+        }
+        const rows = Array.isArray(roles?.data) ? roles.data : [];
+        const seenOwners = new Set<string>();
+        for (const o of rows.slice(0, 10)) {
+          const oname = String(o?.name || o?.company_name || o?.related_name || o?.owner_name || "").slice(0, 90);
+          if (!oname || seenOwners.has(oname.toLowerCase())) continue;
+          seenOwners.add(oname.toLowerCase());
+          const role = String(o?.role || o?.relation || o?.relationship || o?.type || "").trim();
+          const share = o?.share_pct ?? o?.ownership_pct ?? o?.share;
+          const ocountry = String(o?.country || "").trim().toUpperCase();
+          const oregId = String(o?.id || o?.registry_id || o?.reg_code || "").trim();
+          const ourl = String(o?.url || "").trim();
+          const oent = mkEntity("company", oname, "balticfirms", {
+            properties: {
+              ...(role ? { role: role.slice(0, 60) } : {}),
+              ...(share != null && String(share).trim() !== "" ? { share_pct: String(share).trim() } : {}),
+              ...(ocountry ? { country: ocountry } : {}),
+              ...(oregId ? { registry_id: oregId } : {}),
+              via: "Baltic Firms (balticfirms.eu) — LT/LV/EE official registers",
+            },
+            url: ourl || undefined,
+          });
+          entities.push(oent);
+          links.push({
+            from: topMatch.ent.id, to: oent.id,
+            label: role ? `owned/controlled by (${role.slice(0, 40)})` : "owned/controlled by",
+          });
+          ownerCount++;
+        }
+      }
+      const keyHint = apiKey ? "" : " · keyless trial 3/day — free key in Settings → Keys raises to 100/month";
+      return {
+        entities, links,
+        note: `${companyCount} companies, ${locationCount} addresses, ${ownerCount} owner companies (top match)${rolesNote}${keyHint}`,
+      };
+    }
+  ));
+
   return defs;
 }
 

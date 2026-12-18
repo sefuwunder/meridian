@@ -85,6 +85,14 @@ export const KEY_DEFS: KeyDef[] = [
     benefit: "raises OpenAlex from the 100-credit/day anonymous allowance to the free-key allowance (person-papers, company-papers)",
     signup: "https://openalex.org/settings/api",
     signupLabel: "free key at openalex.org/settings/api",
+  },
+  {
+    id: "BALTICFIRMS_API_KEY",
+    name: "Baltic Firms",
+    required: false,
+    benefit: "raises the Baltic Firms quota (company-balticfirms: LT/LV/EE company registers) from the 3 requests/day keyless trial to 100 requests/month",
+    signup: "https://www.balticfirms.eu/en/developers",
+    signupLabel: "free key by email registration at balticfirms.eu/en/developers",
   }
 ];
 

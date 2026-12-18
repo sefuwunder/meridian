@@ -2893,5 +2893,12 @@ export async function probeKeySource(id: string, key: string): Promise<{ ok: boo
     const n = Array.isArray(j?.results) ? j.results.length : 0;
     return { ok: true, detail: `authenticated — probe search returned (${n} result${n === 1 ? "" : "s"})` };
   }
+  if (id === "BALTICFIRMS_API_KEY") {
+    const j = await fetchJson(
+      "https://www.balticfirms.eu/api/v1/companies?country=lt&limit=1",
+      { headers: { "X-API-Key": key } }, 15000);
+    const total = Number(j?.total_count);
+    return { ok: true, detail: Number.isFinite(total) ? `authenticated — LT register search returned (total ${total})` : "authenticated" };
+  }
   throw new Error(`no probe for key ${id}`);
 }
