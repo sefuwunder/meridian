@@ -53,9 +53,9 @@ test("detectEntityType: ip, email, phone, url, domain, netblock, fallback", () =
 
 // ---------- transform registry ----------
 
-test("registry: 36 transforms, all well-formed", async () => {
+test("registry: 40 transforms, all well-formed", async () => {
   const ts = await getTransforms();
-  expect(ts.length).toBe(36);
+  expect(ts.length).toBe(40);
   const keys = new Set<string>();
   for (const t of ts) {
     expect(t.key.length).toBeGreaterThan(0);
@@ -102,7 +102,7 @@ const EXPECTED_BUSINESS_TRANSFORMS = [
   "company-sudokn", "company-traderegister", "company-opencograph",
   "domain-opencograph", "location-places",
   "company-companyregistry", "company-wsystem", "company-regbase",
-  "company-balticfirms",
+  "company-balticfirms", "company-changedon",
   "ip-vpndetection", "wallet-fills", "wallet-helius",
   "company-patents",
   "company-vendorhistory", "company-cdr",
@@ -124,7 +124,7 @@ test("company-cyprus: temporarily disabled, not offered, code intact", async () 
   // Registry still holds it (re-enable = drop one field), but no surface
   // offers it and no run can reach the dead endpoint.
   const all = await getTransforms();
-  expect(all.length).toBe(36);
+  expect(all.length).toBe(40);
   const cy = all.find((t) => t.key === "company-cyprus")!;
   expect(cy.disabled).toMatch(/HTTP 404 since 2026-10-26/);
   expect(cy.inputTypes).toContain("company");
@@ -1960,4 +1960,202 @@ test("probeKeySource(BALTICFIRMS_API_KEY) authenticates via X-API-Key header", a
   expect(r.ok).toBe(true);
   expect(r.detail).toMatch(/authenticated/);
   expect(r.detail).toMatch(/232882/);
+});
+
+// ---------- company-changedon (fixtures mirror LIVE shapes verified
+// 2026-12-26: search_changes {result:{rows:[{source,name,publisher,
+// jurisdiction,date,change,fields,page,url}],total},fingerprint};
+// check_entity_status {result:{answers:[{source,name,role,status,match,
+// proof:{sha256,page},rows:[[...raw cells incl. email/phone...]]}]}}) ----------
+
+function changedonStub(calls: string[]) {
+  (globalThis as any).fetch = async (url: string | URL) => {
+    const u = String(url); calls.push(u);
+    let body: any;
+    if (u.includes("check_entity_status")) {
+      body = { result: { value: "Binance", topic: "financial-firms", answers: [
+        { source: "amf-psan", name: "French registered digital asset service providers (AMF, PSAN)",
+          publisher: "Autorité des marchés financiers", jurisdiction: "FR", role: "register",
+          status: "possible_match", match: { level: "name_starts_with", name_matched: "BINANCE France SAS" },
+          proof: { sha256: "047f9aa0ece583ff2c314f6a85d0bf9e8fac8b18249001502dff64466285f7a8",
+                   page: "https://changedon.com/proof/047f/" },
+          columns: ["entite_nom", "email", "telephone"],
+          rows: [["BINANCE France SAS", "contact-france@binance.com", "+33 8 01 27 12 05"]] },
+        { source: "esma-mica", name: "ESMA MiCA register", status: "not_found", rows: [] },
+      ] } };
+    } else if (u.includes("Zzznothing")) {
+      body = { result: { rows: [], total: 0 }, fingerprint: "sha256:abc" };
+    } else {
+      body = { result: { total: 59, rows: [
+        { source: "us-sec-edgar", name: "SEC EDGAR filings", publisher: "U.S. Securities and Exchange Commission",
+          jurisdiction: "US", date: "2026-12-24", change: "added",
+          fields: { title: "Binance Holdings Ltd — Form 8-K", cik: "1234567" },
+          page: "https://changedon.com/us-sec-edgar/2026-12-24/",
+          url: "https://changedon.com/us-sec-edgar/2026-12-24/#k-1" },
+        { source: "uk-companies-officers", name: "UK company officers", publisher: "Companies House",
+          jurisdiction: "GB", date: "2026-12-24", change: "modified",
+          fields: { officer_name: "Jane Example", person_role: "director", company_name: "Binance UK Ltd" },
+          url: "https://changedon.com/uk-companies-officers/2026-12-24/#k-2" },
+      ] }, fingerprint: "sha256:20e9e3f8" };
+    }
+    return { ok: true, status: 200, json: async () => body } as any;
+  };
+}
+const changedonSeed = { id: "company:binance", type: "company", value: "Binance", label: "Binance", properties: {}, source: "s" } as const;
+
+test("company-changedon: register changes + licence status, entity-level only", async () => {
+  const calls: string[] = [];
+  changedonStub(calls);
+  const t = (await findTransform("company-changedon"))!;
+  expect(t.inputTypes).toContain("company");
+  expect(t.business).toBe(true);
+  expect(t.needsKey).toBeUndefined();
+  const r = await t.run({ ...changedonSeed }, {});
+  const docs = r.entities.filter((e) => e.type === "document");
+  expect(docs.length).toBe(2); // 1 change row + 1 status hit; person row dropped, not_found skipped
+  const change = docs.find((e) => e.value.includes("Form 8-K"))!;
+  expect(change.properties.register).toBe("SEC EDGAR filings");
+  expect(change.properties.change).toBe("added");
+  expect(change.properties.proof).toContain("sha256:");
+  expect(r.links.find((l) => l.to === change.id)?.label).toBe("register added");
+  const status = docs.find((e) => e.value.includes("possible match"))!;
+  expect(status.properties.status).toBe("possible_match");
+  expect(status.properties.name_matched).toBe("BINANCE France SAS");
+  expect(status.properties.proof_sha256).toContain("047f9aa0");
+  // Entity-level only: no person entities, no contact data anywhere.
+  expect(r.entities.some((e) => e.type === "person")).toBe(false);
+  const blob = JSON.stringify(r.entities);
+  expect(blob).not.toContain("Jane Example");
+  expect(blob).not.toContain("contact-france@binance.com");
+  expect(blob).not.toContain("+33 8 01");
+  for (const e of r.entities) expect(e.properties.via).toMatch(/ChangedOn/);
+  expect(r.note).toMatch(/1 register changes of 59, 1 licence-status hits/);
+  expect(r.note).toMatch(/1 person-shaped rows dropped/);
+  expect(calls.length).toBe(2);
+  expect(calls[0]).toContain("search_changes?query=Binance&limit=8");
+  expect(calls[1]).toContain("check_entity_status?value=Binance&topic=financial-firms");
+});
+
+test("company-changedon: LEI on seed pivots to scheme search", async () => {
+  const calls: string[] = [];
+  changedonStub(calls);
+  const t = (await findTransform("company-changedon"))!;
+  await t.run({ ...changedonSeed, properties: { lei: "5493007D2YXLO6TC8Q81" } }, {});
+  expect(calls[0]).toContain("search_changes?scheme=lei&id=5493007D2YXLO6TC8Q81");
+});
+
+test("company-changedon: 429 → quota note; short query → no fetch", async () => {
+  (globalThis as any).fetch = async () => ({ ok: false, status: 429, json: async () => ({}) }) as any;
+  const t = (await findTransform("company-changedon"))!;
+  const r = await t.run({ ...changedonSeed }, {});
+  expect(r.entities).toEqual([]);
+  expect(r.note).toMatch(/rate limit \(1,000\/hr/);
+  stubFetch(() => { throw new Error("should not fetch"); });
+  const r2 = await t.run({ ...changedonSeed, value: "AB" }, {});
+  expect(r2.note).toMatch(/too short/);
+});
+
+// ---------- IPINFO.ZIP transforms (fixtures mirror LIVE shapes verified
+// 2026-12-26: /api/8.8.8.8, /api/AS15169, /api/search?q=google.com) ----------
+
+const ipinfoIpFixture = {
+  ip: "8.8.8.8", network: "8.8.8.8/32", is_datacenter: true, is_anycast: true,
+  is_vpn: false, is_tor: false, is_abuser: true, usage_type: "CDN",
+  connection_type: "Corporate", isp: "Google LLC",
+  threat: { score: 15, level: "low", categories: ["attacker", "port_scan"] },
+  domains: { total: 115, domains: ["proof-dns.com", "dns-redirect.com"] },
+  company: { name: "Google LLC", domain: "google.com", type: "hosting", netname: "GOGL" },
+  abuse: { name: "Abuse", email: "network-abuse@google.com", phone: "+1-650-253-0000",
+           address: "1600 Amphitheatre Parkway, Mountain View, CA" },
+  asn: { asn: 15169, name: "Google LLC", handle: "GOOGLE", country: "US", type: "hosting",
+         upstream_asns: [3356, 6453], abuse_contact: { name: "Abuse", email: "network-abuse@google.com" } },
+  routing: { route: "8.8.0.0/24", rpki_status: "valid" },
+  location: { city: "Mountain View", state: "California", country: "United States",
+              latitude: 37.3861, longitude: -122.0838 },
+  release: "2026-12-21",
+};
+const ipSeed = { id: "ip:8-8-8-8", type: "ip", value: "8.8.8.8", label: "8.8.8.8", properties: {}, source: "s" } as const;
+
+test("ip-ipinfozip: as/company/domains/netblock/location, contacts never emitted", async () => {
+  stubFetch((url) => { expect(url).toBe("https://ipinfo.zip/api/8.8.8.8"); return ipinfoIpFixture; });
+  const t = (await findTransform("ip-ipinfozip"))!;
+  expect(t.business).toBe(false);
+  const r = await t.run({ ...ipSeed }, {});
+  const self = r.entities.find((e) => e.id === "ip:8-8-8-8")!;
+  expect(self.properties.flags).toContain("datacenter");
+  expect(self.properties.flags).toContain("abuser");
+  expect(self.properties.flags).not.toContain("vpn");
+  expect(self.properties.threat).toBe("15 (low)");
+  expect(self.lat).toBeCloseTo(37.3861);
+  const as = r.entities.find((e) => e.type === "as" && e.value === "AS15169")!;
+  expect(as.properties.handle).toBe("GOOGLE");
+  expect(r.links.find((l) => l.to === as.id)?.label).toBe("announced by");
+  expect(r.entities.filter((e) => e.type === "as").map((e) => e.value).sort())
+    .toEqual(["AS15169", "AS3356", "AS6453"]);
+  expect(r.entities.find((e) => e.type === "company")?.value).toBe("Google LLC");
+  expect(r.entities.filter((e) => e.type === "domain").length).toBe(2);
+  expect(r.entities.find((e) => e.type === "netblock")?.value).toBe("8.8.0.0/24");
+  expect(r.entities.find((e) => e.type === "location")?.value).toContain("Mountain View");
+  // Contacts never emitted: no person/email/phone, no contact strings.
+  expect(r.entities.some((e) => ["person", "email", "phone"].includes(e.type))).toBe(false);
+  const blob = JSON.stringify(r.entities);
+  expect(blob).not.toContain("network-abuse@google.com");
+  expect(blob).not.toContain("650-253");
+  expect(blob).not.toContain("Amphitheatre");
+  expect(r.note).toMatch(/AS15169 · Google LLC · 115 hosted domains/);
+});
+
+test("as-ipinfozip: neighbours, prefixes, operator; contacts never emitted", async () => {
+  stubFetch((url) => {
+    expect(url).toBe("https://ipinfo.zip/api/AS15169");
+    return {
+      asn: 15169, name: "Google LLC", handle: "GOOGLE", org: "Google LLC", country: "US",
+      type: "hosting", rir: "ARIN", num_ipv4: 1680384, prefixes_v4: 1295, peers: 292,
+      rpki: { coverage: 0.9973 }, upstream_asns: [3356],
+      abuse_contact: { name: "Abuse", email: "network-abuse@google.com", phone: "+1-650-253-0000" },
+      neighbours: [
+        { asn: 16766, rel: "downstream", name: "Island Technology, Inc.", country: "US" },
+        { asn: 174, rel: "peer", name: "Cogent", country: "US" },
+      ],
+      prefixes: [
+        { route: "34.112.0.0/14", rpki_status: "valid", country: "US" },
+        { route: "8.8.8.0/24", rpki_status: "valid", country: "US" },
+      ],
+      domains: ["google.com", "about.google"],
+    };
+  });
+  const t = (await findTransform("as-ipinfozip"))!;
+  expect(t.inputTypes).toContain("as");
+  expect(t.business).toBe(false);
+  const r = await t.run({ id: "as:as15169", type: "as", value: "AS15169", label: "AS15169", properties: {}, source: "s" }, {});
+  const down = r.entities.find((e) => e.value === "AS16766")!;
+  expect(r.links.find((l) => l.to === down.id)?.label).toBe("downstream to");
+  const peer = r.entities.find((e) => e.value === "AS174")!;
+  expect(r.links.find((l) => l.to === peer.id)?.label).toBe("peers with");
+  expect(r.entities.filter((e) => e.type === "netblock").length).toBe(2);
+  expect(r.entities.find((e) => e.type === "company")?.value).toBe("Google LLC");
+  expect(JSON.stringify(r.entities)).not.toContain("network-abuse");
+  expect(r.note).toMatch(/2 neighbours, 2 prefixes shown/);
+  // bare number also accepted
+  const r2 = await t.run({ id: "as:15169", type: "as", value: "15169", label: "15169", properties: {}, source: "s" }, {});
+  expect(r2.entities.length).toBeGreaterThan(0);
+});
+
+test("asn-ipinfozip: domain/company → AS matches; 429 → quota note", async () => {
+  stubFetch((url) => {
+    expect(url).toContain("ipinfo.zip/api/search?q=google.com");
+    return { query: "google.com", results: [
+      { kind: "asn", id: "AS15169", name: "Google LLC", country: "US", url: "/AS15169" },
+      { kind: "asn", id: "AS16550", name: "Google LLC", country: "US", url: "/AS16550" },
+    ] };
+  });
+  const t = (await findTransform("asn-ipinfozip"))!;
+  expect(t.inputTypes).toEqual(["domain", "company"]);
+  expect(t.business).toBe(false);
+  const r = await t.run({ id: "domain:google-com", type: "domain", value: "google.com", label: "google.com", properties: {}, source: "s" }, {});
+  expect(r.entities.map((e) => e.value)).toEqual(["AS15169", "AS16550"]);
+  expect(r.note).toMatch(/2 network matches/);
+  (globalThis as any).fetch = async () => ({ ok: false, status: 429, json: async () => ({}) }) as any;
+  const r2 = await (await findTransform("ip-ipinfozip"))!.run({ ...ipSeed }, {});
+  expect(r2.note).toMatch(/IPINFO\.ZIP rate limit/);
 });

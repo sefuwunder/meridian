@@ -37,7 +37,7 @@ test("entity-types + transforms endpoints", async () => {
   const t = await api("/api/entity-types");
   expect(Object.keys(t.types).length).toBe(13); // + wallet
   const tr = await api("/api/transforms");
-  expect(tr.transforms.length).toBe(35); // 36 registered, company-cyprus disabled
+  expect(tr.transforms.length).toBe(39); // 40 registered, company-cyprus disabled
   expect(tr.transforms.map((x: any) => x.key)).not.toContain("company-cyprus");
   expect(tr.transforms.every((x: any) => x.key && x.label && x.inputTypes)).toBe(true);
 });

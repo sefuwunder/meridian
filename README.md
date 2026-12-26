@@ -4,9 +4,9 @@ Start from any entity — a domain, an IP, a company name, a person — and grow
 an investigation graph by running **transforms**. Each transform takes one
 entity and fans out into new entities connected by labeled links, Maltego-style.
 
-`meridian` ships **36 transforms** over free and keyless sources (Shodan
+`meridian` ships **40 transforms** over free and keyless sources (Shodan
 InternetDB, Cert Spotter, mnemonic passive DNS, IPQuery, urlscan.io, GLEIF,
-TradeRegister.fi, Open Company Graph, SEC EDGAR, OpenAlex, OpenFEC, OpenStreetMap, adsb.lol, CompanyRegistryAPI.com, W System, RegBase, crt.name, VPNDetection, Ironflow, FreeSpy, Vendor History, Captain Drawdown, Orelys, Baltic Firms) plus four keyed ones
+TradeRegister.fi, Open Company Graph, SEC EDGAR, OpenAlex, OpenFEC, OpenStreetMap, adsb.lol, CompanyRegistryAPI.com, W System, RegBase, crt.name, VPNDetection, Ironflow, FreeSpy, Vendor History, Captain Drawdown, Orelys, Baltic Firms, ChangedOn, IPINFO.ZIP) plus four keyed ones
 (Exa web search, Parallel FindAll, Helius Solana scan, PatentRef — keys on the Keys screen, never committed; OpenAlex and Baltic Firms take optional free keys that raise their allowances — Baltic Firms runs keyless on a 3/day trial, 100/month with the free key).
 A unified **entity search** sits in the top bar: type anything, the type is
 auto-detected (IP, email, phone, URL, domain…), and results drop straight onto
@@ -232,6 +232,7 @@ document 📄, analyst note 📝. Entity ids are deterministic
 | `company-companyregistry` | company | company registers in ~100 countries, officers (CompanyRegistryAPI.com / Coragrid, keyless) |
 | `company-wsystem` | company | EU company registry: street address, VAT ID, LEI (W System, keyless) |
 | `company-regbase` | company | Ed25519-signed Japan verification record by 13-digit corporate number (RegBase, keyless) |
+| `company-changedon` | company | register change history across 1,000+ public registers + financial-firm licence/warning-list status, SHA-256 proof (ChangedOn, keyless; entity-level only, no person/contact data) |
 | `company-balticfirms` | company | LT/LV/EE official company registers: status, VAT ID, LEI, registered address, owning/controlling companies — entity-level only, no person officers/contacts (Baltic Firms; keyless 3/day trial, free key 100/month) |
 | `company-patents` | company 🔑 | US patents granted to this assignee (PatentRef, keyed-free, 1,000 req/mo) |
 | `company-papers` | company | papers from this organisation's researchers (OpenAlex institutions + works; free key optional) |
@@ -239,6 +240,9 @@ document 📄, analyst note 📝. Entity ids are deterministic
 | `company-cdr` | company | carbon-removal companies: pathway, country, liveliness, size, registry (Captain Drawdown CDR Directory, 1,062 companies; CC BY-NC-SA 4.0 — non-commercial reuse only) |
 | `email-orelys` | email | breach exposure: breach names + data-type categories only, never record values (Orelys, keyless) |
 | `domain-crtname` | domain | CT subdomain index — historical, includes long-dead hosts (crt.name, keyless, 100/day) |
+| `ip-ipinfozip` | ip | geo/ASN/company/hosted domains/netblock + VPN/proxy/Tor/hosting flags, threat score (IPINFO.ZIP, keyless; abuse contacts not emitted) |
+| `as-ipinfozip` | as | upstream/peer/downstream AS neighbours + announced prefixes (IPINFO.ZIP, keyless) |
+| `asn-ipinfozip` | domain, company | autonomous systems behind this name/domain (IPINFO.ZIP search, keyless) |
 | `ip-vpndetection` | ip | VPN / Tor / relay / anycast flags + ASN + location (VPNDetection, keyless) |
 | `wallet-fills` | wallet | recent Hyperliquid fills for a wallet, last 24h (Ironflow, keyless, 100 credits/day) |
 | `wallet-helius` | wallet 🔑 | Solana wallet history scan — SOL/token activity (Helius Parsed Events, keyed-free, ~11 credits/run) |

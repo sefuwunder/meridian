@@ -2,7 +2,7 @@
 //
 // The pivot: instead of city-scoped recon runs, investigations are graphs of
 // typed *entities* (domain, ip, person, company, …). *Transforms* take one
-// entity and produce new entities + labeled links — the 36 recon collectors
+// entity and produce new entities + labeled links — the recon collectors
 // in sources.ts survive as the transform implementations, re-scoped from
 // "everything about a city" to "everything about this entity".
 //
@@ -2818,6 +2818,385 @@ defs.push(await safeRun(
       return {
         entities, links,
         note: `${companyCount} companies, ${locationCount} addresses, ${ownerCount} owner companies (top match)${rolesNote}${keyHint}`,
+      };
+    }
+  ));
+
+  // ---------- company → register changes + licence status (ChangedOn) ----------
+  // Daily versioned snapshots of 1,000+ public registers (SEC, FDIC, ESMA,
+  // EBA, AMF, FDA, GLEIF, …); rows added/modified/removed with a SHA-256
+  // proof per version. Verified live 2026-12-26: search_changes (query and
+  // scheme=lei) and check_entity_status (topic required; answers[] carry
+  // status listed/possible_match/warned/removed + proof). Keyless,
+  // 1,000/hr + 3,000/day per IP. Each source keeps its publisher's licence.
+  // ENTITY-LEVEL ONLY: register rows can carry documentary person names,
+  // emails and phones (status answers embed raw rows) — this transform
+  // never emits person entities and never copies raw row cells; it emits
+  // document entities for register changes and status facts only, and
+  // drops change rows whose fields are person-shaped.
+  defs.push(await safeRun(
+    {
+      key: "company-changedon", label: "Register changes · ChangedOn",
+      description: "Daily change history across 1,000+ public registers (SEC, FDIC, ESMA, EBA, AMF, FDA, GLEIF…) plus financial-firm licence/warning-list status, with SHA-256 proof per version (ChangedOn, keyless). Entity-level only — no person names, emails or phones are emitted. Attribution: ChangedOn + the register's publisher.",
+      inputTypes: ["company"],
+      business: true,
+    },
+    async (e) => {
+      const q = e.value.trim().slice(0, 80);
+      if (q.length < 3)
+        return { entities: [], links: [], note: "company name too short for ChangedOn search (min 3 characters)" };
+      // Identifier pivots when the seed carries one (GLEIF/Baltic emit lei).
+      const lei = String(e.properties?.lei || "").trim().toUpperCase();
+      const cik = String(e.properties?.cik || "").trim();
+      const siren = String(e.properties?.siren || "").trim();
+      const scheme = /^[A-Z0-9]{20}$/.test(lei) ? ["lei", lei]
+        : /^\d{1,10}$/.test(cik) ? ["cik", cik]
+        : /^\d{9}$/.test(siren) ? ["siren", siren] : null;
+      const searchUrl = scheme
+        ? `https://changedon.com/api/v1/search_changes?scheme=${scheme[0]}&id=${encodeURIComponent(scheme[1])}&limit=8`
+        : `https://changedon.com/api/v1/search_changes?query=${encodeURIComponent(q)}&limit=8`;
+      let s: any;
+      try {
+        s = await fetchJson(searchUrl, {}, 25000);
+      } catch (err: any) {
+        if (/HTTP 429/.test(String(err?.message || "")))
+          return { entities: [], links: [], note: "ChangedOn rate limit (1,000/hr, 3,000/day per IP) — retry later" };
+        throw err;
+      }
+      const entities: Entity[] = [], links: Elink[] = [];
+      const seen = new Set<string>();
+      const PERSON_FIELD = /(person|officer|director|individual|first_?name|last_?name|surname|given_?name)/i;
+      let changeCount = 0, droppedPersonRows = 0;
+      const rows = Array.isArray(s?.result?.rows) ? s.result.rows : [];
+      for (const r of rows.slice(0, 8)) {
+        const fields = (r?.fields && typeof r.fields === "object") ? r.fields : {};
+        // Person-shaped rows (officer/director registers etc.) are dropped
+        // whole — entity-level scope, same rule as company-balticfirms.
+        if (Object.keys(fields).some((k) => PERSON_FIELD.test(k))) { droppedPersonRows++; continue; }
+        const register = String(r?.name || r?.source || "register").slice(0, 90);
+        const title = String(fields.title || fields.name || fields.company_name ||
+          fields.entity_name || fields.legal_name || "").trim().slice(0, 110);
+        const date = String(r?.date || "").slice(0, 10);
+        const change = String(r?.change || "").trim();
+        const value = title || `${register} — ${change || "change"} ${date}`.trim();
+        if (seen.has(value.toLowerCase())) continue;
+        seen.add(value.toLowerCase());
+        const ent = mkEntity("document", value, "changedon", {
+          label: value.slice(0, 80),
+          properties: {
+            register,
+            ...(r?.publisher ? { publisher: String(r.publisher).slice(0, 80) } : {}),
+            ...(r?.jurisdiction ? { jurisdiction: String(r.jurisdiction).slice(0, 8) } : {}),
+            ...(date ? { changed_on: date } : {}),
+            ...(change ? { change } : {}),
+            ...(s?.fingerprint ? { proof: String(s.fingerprint).slice(0, 80) } : {}),
+            via: "ChangedOn (changedon.com) — publisher licence applies per register",
+          },
+          url: String(r?.url || r?.page || "").trim() || undefined,
+        });
+        entities.push(ent);
+        links.push({ from: e.id, to: ent.id, label: change ? `register ${change}` : "register change" });
+        changeCount++;
+      }
+      // Licence / warning-list status (financial firms). Best-effort: a
+      // failure here never sinks the change rows above. Raw answer rows
+      // (which embed emails/phones) are never copied — status facts only.
+      let statusCount = 0, statusNote = "";
+      try {
+        const st = await fetchJson(
+          `https://changedon.com/api/v1/check_entity_status?value=${encodeURIComponent(q)}&topic=financial-firms`,
+          {}, 25000);
+        const answers = Array.isArray(st?.result?.answers) ? st.result.answers : [];
+        for (const a of answers) {
+          const status = String(a?.status || "").trim();
+          if (!status || status === "not_found") continue;
+          const register = String(a?.name || a?.source || "register").slice(0, 90);
+          const matched = String(a?.match?.name_matched || "").trim().slice(0, 90);
+          const value = `${register} — ${status.replace(/_/g, " ")}`;
+          if (seen.has(value.toLowerCase())) continue;
+          seen.add(value.toLowerCase());
+          const ent = mkEntity("document", value, "changedon", {
+            label: value.slice(0, 80),
+            properties: {
+              register, status,
+              ...(a?.role ? { register_role: String(a.role).slice(0, 30) } : {}),
+              ...(a?.publisher ? { publisher: String(a.publisher).slice(0, 80) } : {}),
+              ...(a?.jurisdiction ? { jurisdiction: String(a.jurisdiction).slice(0, 8) } : {}),
+              ...(matched ? { name_matched: matched } : {}),
+              ...(a?.proof?.sha256 ? { proof_sha256: String(a.proof.sha256).slice(0, 64) } : {}),
+              via: "ChangedOn (changedon.com) — publisher licence applies per register",
+            },
+            url: String(a?.proof?.page || "").trim() || undefined,
+          });
+          entities.push(ent);
+          links.push({ from: e.id, to: ent.id, label: `licence status: ${status.replace(/_/g, " ")}` });
+          statusCount++;
+        }
+      } catch { statusNote = " — licence-status check unavailable"; }
+      const total = Number(s?.result?.total);
+      return {
+        entities, links,
+        note: `${changeCount} register changes${Number.isFinite(total) && total > changeCount ? ` of ${total}` : ""}` +
+          `, ${statusCount} licence-status hits (financial-firms)` +
+          (droppedPersonRows ? `, ${droppedPersonRows} person-shaped rows dropped` : "") + statusNote,
+      };
+    }
+  ));
+
+  // ---------- ip / as / search → IP intelligence (IPINFO.ZIP) ----------
+  // Free IP intelligence (ipinfo.zip — not ipinfo.io), weekly rebuilds.
+  // Verified live 2026-12-26: /api/{ip} (flags, threat, company, asn +
+  // upstream_asns, hosted domains, routing, location), /api/AS{n}
+  // (neighbours with rel, prefixes — large payload, capped hard here),
+  // /api/search?q= (kind/id/name rows). Keyless; 120/min IP, 60/min AS,
+  // 90/min search. Free use, no resale. Abuse/admin contacts are NEVER
+  // emitted (no person/email/phone entities from contacts).
+  // business: false — infrastructure intel, same class as ip-intel/ip-risk,
+  // even though a company entity can result.
+  const ipinfoQuota = (err: any) => /HTTP 429/.test(String(err?.message || ""))
+    ? "IPINFO.ZIP rate limit (120/min IP, 60/min AS, 90/min search) — retry later" : null;
+  const asValue = (n: any) => {
+    const s = String(n ?? "").trim().toUpperCase().replace(/^AS/, "");
+    return /^\d+$/.test(s) ? `AS${s}` : "";
+  };
+  defs.push(await safeRun(
+    {
+      key: "ip-ipinfozip", label: "IP intelligence · IPINFO.ZIP",
+      description: "Geo, ASN + upstreams, company, hosted domains, netblock, VPN/proxy/Tor/hosting/leasing flags and threat score for this IP (IPINFO.ZIP, keyless, weekly rebuild). Abuse contacts are not emitted.",
+      inputTypes: ["ip"],
+      business: false,
+    },
+    async (e) => {
+      let j: any;
+      try {
+        j = await fetchJson(`https://ipinfo.zip/api/${encodeURIComponent(e.value)}`, {}, 20000);
+      } catch (err: any) {
+        const qn = ipinfoQuota(err);
+        if (qn) return { entities: [], links: [], note: qn };
+        throw err;
+      }
+      if (!j || typeof j !== "object" || j.error) return { entities: [], links: [], note: "no IPINFO.ZIP data for this IP" };
+      const flags = ["is_vpn", "is_proxy", "is_residential_proxy", "is_tor", "is_relay",
+        "is_anonymous", "is_datacenter", "is_cloud_provider", "is_hosting", "is_leased",
+        "is_anycast", "is_mobile", "is_satellite", "is_crawler", "is_scanner",
+        "is_abuser", "is_attacker", "is_threat", "is_mail_blocklisted"]
+        .filter((k) => j[k] === true).map((k) => k.replace(/^is_/, ""));
+      const loc = (j.location && typeof j.location === "object") ? j.location : {};
+      const geoLabel = [loc.city, loc.state, loc.country].filter(Boolean).join(", ");
+      const props: Record<string, string> = { via: "IPINFO.ZIP (ipinfo.zip)" };
+      if (j.isp) props.isp = String(j.isp).slice(0, 60);
+      if (j.usage_type) props.usage = String(j.usage_type).slice(0, 40);
+      if (j.connection_type) props.connection = String(j.connection_type).slice(0, 40);
+      if (flags.length) props.flags = flags.join(", ").slice(0, 140);
+      if (j.threat?.score != null) props.threat = `${j.threat.score} (${String(j.threat.level || "unknown")})`;
+      if (Array.isArray(j.threat?.categories) && j.threat.categories.length)
+        props.threat_categories = j.threat.categories.map(String).slice(0, 6).join(", ");
+      if (j.routing?.rpki_status) props.rpki = String(j.routing.rpki_status);
+      if (geoLabel) props.geo = geoLabel.slice(0, 80);
+      if (j.release) props.release = String(j.release).slice(0, 20);
+      const entities: Entity[] = [mkEntity("ip", e.value, "ipinfozip", {
+        properties: props,
+        lat: Number.isFinite(Number(loc.latitude)) ? Number(loc.latitude) : undefined,
+        lon: Number.isFinite(Number(loc.longitude)) ? Number(loc.longitude) : undefined,
+      })];
+      const links: Elink[] = [];
+      const seenEnt = new Set<string>([entities[0].id]);
+      const add = (ent: Entity, label: string) => {
+        if (seenEnt.has(ent.id)) return;
+        seenEnt.add(ent.id); entities.push(ent);
+        links.push({ from: e.id, to: ent.id, label });
+      };
+      const asn = asValue(j.asn?.asn);
+      if (asn) add(mkEntity("as", asn, "ipinfozip", {
+        label: j.asn?.name ? `${asn} · ${String(j.asn.name).slice(0, 50)}` : asn,
+        properties: {
+          ...(j.asn?.name ? { name: String(j.asn.name).slice(0, 80) } : {}),
+          ...(j.asn?.handle ? { handle: String(j.asn.handle).slice(0, 40) } : {}),
+          ...(j.asn?.country ? { country: String(j.asn.country).slice(0, 8) } : {}),
+          ...(j.asn?.type ? { type: String(j.asn.type).slice(0, 30) } : {}),
+          via: "IPINFO.ZIP (ipinfo.zip)",
+        },
+      }), "announced by");
+      for (const up of (Array.isArray(j.asn?.upstream_asns) ? j.asn.upstream_asns : []).slice(0, 10)) {
+        const u = asValue(up);
+        if (u) add(mkEntity("as", u, "ipinfozip", { label: u, properties: { via: "IPINFO.ZIP (ipinfo.zip)" } }), "upstream via");
+      }
+      const compName = String(j.company?.name || "").trim().slice(0, 90);
+      if (compName) add(mkEntity("company", compName, "ipinfozip", {
+        properties: {
+          ...(j.company?.domain ? { domain: String(j.company.domain).slice(0, 80) } : {}),
+          ...(j.company?.type ? { type: String(j.company.type).slice(0, 30) } : {}),
+          ...(j.company?.netname ? { netname: String(j.company.netname).slice(0, 40) } : {}),
+          via: "IPINFO.ZIP (ipinfo.zip)",
+        },
+      }), "operated by");
+      const hosted = Array.isArray(j.domains?.domains) ? j.domains.domains : [];
+      for (const d of hosted.slice(0, 10)) {
+        const dom = String(d || "").trim().toLowerCase();
+        if (dom) add(mkEntity("domain", dom, "ipinfozip", { properties: { via: "IPINFO.ZIP (ipinfo.zip)" } }), "hosts");
+      }
+      const route = String(j.routing?.route || "").trim();
+      if (/\/\d{1,3}$/.test(route)) add(mkEntity("netblock", route, "ipinfozip", {
+        properties: {
+          ...(j.routing?.rpki_status ? { rpki: String(j.routing.rpki_status) } : {}),
+          via: "IPINFO.ZIP (ipinfo.zip)",
+        },
+      }), "in netblock");
+      if (geoLabel) {
+        const extra: Partial<Entity> = { label: geoLabel.slice(0, 80), properties: { via: "IPINFO.ZIP (ipinfo.zip)" } };
+        if (Number.isFinite(Number(loc.latitude))) extra.lat = Number(loc.latitude);
+        if (Number.isFinite(Number(loc.longitude))) extra.lon = Number(loc.longitude);
+        add(mkEntity("location", geoLabel, "ipinfozip", extra), "geolocated to");
+      }
+      const hostedTotal = Number(j.domains?.total);
+      return {
+        entities, links,
+        note: `${asn || "no ASN"}${compName ? ` · ${compName}` : ""}` +
+          `${Number.isFinite(hostedTotal) ? ` · ${hostedTotal} hosted domains (10 shown)` : ""}` +
+          `${flags.length ? ` · flags: ${flags.slice(0, 5).join(", ")}` : ""}`,
+      };
+    }
+  ));
+
+  defs.push(await safeRun(
+    {
+      key: "as-ipinfozip", label: "AS neighbours & prefixes · IPINFO.ZIP",
+      description: "Upstream/peer/downstream AS neighbours, announced prefixes (netblocks), operating company and domains for this autonomous system (IPINFO.ZIP, keyless). Abuse contacts are not emitted.",
+      inputTypes: ["as"],
+      business: false,
+    },
+    async (e) => {
+      const asn = asValue(e.value);
+      if (!asn) return { entities: [], links: [], note: "not an AS number (expected AS15169 or 15169)" };
+      let j: any;
+      try {
+        j = await fetchJson(`https://ipinfo.zip/api/${asn}`, {}, 25000);
+      } catch (err: any) {
+        const qn = ipinfoQuota(err);
+        if (qn) return { entities: [], links: [], note: qn };
+        throw err;
+      }
+      if (!j || typeof j !== "object" || j.error) return { entities: [], links: [], note: `no IPINFO.ZIP data for ${asn}` };
+      const entities: Entity[] = [mkEntity("as", asn, "ipinfozip", {
+        label: j.name ? `${asn} · ${String(j.name).slice(0, 50)}` : asn,
+        properties: {
+          ...(j.name ? { name: String(j.name).slice(0, 80) } : {}),
+          ...(j.handle ? { handle: String(j.handle).slice(0, 40) } : {}),
+          ...(j.country ? { country: String(j.country).slice(0, 8) } : {}),
+          ...(j.type ? { type: String(j.type).slice(0, 30) } : {}),
+          ...(j.rir ? { rir: String(j.rir).slice(0, 20) } : {}),
+          ...(j.num_ipv4 != null ? { ipv4_addresses: String(j.num_ipv4) } : {}),
+          ...(j.prefixes_v4 != null ? { prefixes_v4: String(j.prefixes_v4) } : {}),
+          ...(j.peers != null ? { peers: String(j.peers) } : {}),
+          ...(j.rpki?.coverage != null ? { rpki_coverage: String(j.rpki.coverage) } : {}),
+          via: "IPINFO.ZIP (ipinfo.zip)",
+        },
+      })];
+      const links: Elink[] = [];
+      const seenEnt = new Set<string>([entities[0].id]);
+      const add = (ent: Entity, label: string) => {
+        if (seenEnt.has(ent.id)) return;
+        seenEnt.add(ent.id); entities.push(ent);
+        links.push({ from: e.id, to: ent.id, label });
+      };
+      let neighbourCount = 0;
+      for (const n of (Array.isArray(j.neighbours) ? j.neighbours : []).slice(0, 15)) {
+        const na = asValue(n?.asn);
+        if (!na) continue;
+        const rel = String(n?.rel || "neighbour").trim().toLowerCase();
+        add(mkEntity("as", na, "ipinfozip", {
+          label: n?.name ? `${na} · ${String(n.name).slice(0, 50)}` : na,
+          properties: {
+            ...(n?.name ? { name: String(n.name).slice(0, 80) } : {}),
+            ...(n?.country ? { country: String(n.country).slice(0, 8) } : {}),
+            relation: rel, via: "IPINFO.ZIP (ipinfo.zip)",
+          },
+        }), rel === "upstream" ? "upstream via" : rel === "downstream" ? "downstream to" : "peers with");
+        neighbourCount++;
+      }
+      for (const up of (Array.isArray(j.upstream_asns) ? j.upstream_asns : []).slice(0, 10)) {
+        const u = asValue(up);
+        if (u) add(mkEntity("as", u, "ipinfozip", { label: u, properties: { via: "IPINFO.ZIP (ipinfo.zip)" } }), "upstream via");
+      }
+      let prefixCount = 0;
+      for (const p of (Array.isArray(j.prefixes) ? j.prefixes : []).slice(0, 10)) {
+        const route = String(p?.route || "").trim();
+        if (!/\/\d{1,3}$/.test(route)) continue;
+        add(mkEntity("netblock", route, "ipinfozip", {
+          properties: {
+            ...(p?.rpki_status ? { rpki: String(p.rpki_status) } : {}),
+            ...(p?.country ? { country: String(p.country).slice(0, 8) } : {}),
+            via: "IPINFO.ZIP (ipinfo.zip)",
+          },
+        }), "announces");
+        prefixCount++;
+      }
+      const org = String(j.org || j.name || "").trim().slice(0, 90);
+      if (org) add(mkEntity("company", org, "ipinfozip", {
+        properties: { via: "IPINFO.ZIP (ipinfo.zip)" },
+      }), "operated by");
+      for (const d of (Array.isArray(j.domains) ? j.domains : []).slice(0, 5)) {
+        const dom = String(d || "").trim().toLowerCase();
+        if (dom) add(mkEntity("domain", dom, "ipinfozip", { properties: { via: "IPINFO.ZIP (ipinfo.zip)" } }), "associated domain");
+      }
+      const prefixTotal = Array.isArray(j.prefixes) ? j.prefixes.length : 0;
+      return {
+        entities, links,
+        note: `${neighbourCount} neighbours, ${prefixCount} prefixes shown${prefixTotal > prefixCount ? ` of ${prefixTotal}` : ""}`,
+      };
+    }
+  ));
+
+  defs.push(await safeRun(
+    {
+      key: "asn-ipinfozip", label: "ASNs behind name/domain · IPINFO.ZIP",
+      description: "Autonomous systems matching this domain or company name (IPINFO.ZIP search, keyless).",
+      inputTypes: ["domain", "company"],
+      business: false,
+    },
+    async (e) => {
+      const q = e.value.trim().slice(0, 80);
+      if (q.length < 3)
+        return { entities: [], links: [], note: "query too short for IPINFO.ZIP search (min 3 characters)" };
+      let j: any;
+      try {
+        j = await fetchJson(`https://ipinfo.zip/api/search?q=${encodeURIComponent(q)}`, {}, 20000);
+      } catch (err: any) {
+        const qn = ipinfoQuota(err);
+        if (qn) return { entities: [], links: [], note: qn };
+        throw err;
+      }
+      const results = Array.isArray(j?.results) ? j.results : [];
+      const entities: Entity[] = [], links: Elink[] = [];
+      const seenEnt = new Set<string>();
+      for (const r of results.slice(0, 12)) {
+        const kind = String(r?.kind || "").trim().toLowerCase();
+        const id = String(r?.id || "").trim();
+        const name = String(r?.name || "").trim().slice(0, 90);
+        let ent: Entity | null = null;
+        if (kind === "asn" && asValue(id)) {
+          const asn = asValue(id);
+          ent = mkEntity("as", asn, "ipinfozip", {
+            label: name ? `${asn} · ${name.slice(0, 50)}` : asn,
+            properties: {
+              ...(name ? { name } : {}),
+              ...(r?.country ? { country: String(r.country).slice(0, 8) } : {}),
+              via: "IPINFO.ZIP (ipinfo.zip)",
+            },
+          });
+        } else if (kind === "company" && name) {
+          ent = mkEntity("company", name, "ipinfozip", { properties: { via: "IPINFO.ZIP (ipinfo.zip)" } });
+        } else if (kind === "domain" && id) {
+          ent = mkEntity("domain", id.toLowerCase(), "ipinfozip", { properties: { via: "IPINFO.ZIP (ipinfo.zip)" } });
+        }
+        if (!ent || seenEnt.has(ent.id)) continue;
+        seenEnt.add(ent.id);
+        entities.push(ent);
+        links.push({ from: e.id, to: ent.id, label: "network match" });
+      }
+      return {
+        entities, links,
+        note: entities.length ? `${entities.length} network matches for "${q}"` : `no IPINFO.ZIP network matches for "${q}"`,
       };
     }
   ));
