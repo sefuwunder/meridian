@@ -53,9 +53,9 @@ test("detectEntityType: ip, email, phone, url, domain, netblock, fallback", () =
 
 // ---------- transform registry ----------
 
-test("registry: 40 transforms, all well-formed", async () => {
+test("registry: 42 transforms, all well-formed", async () => {
   const ts = await getTransforms();
-  expect(ts.length).toBe(40);
+  expect(ts.length).toBe(42);
   const keys = new Set<string>();
   for (const t of ts) {
     expect(t.key.length).toBeGreaterThan(0);
@@ -124,7 +124,7 @@ test("company-cyprus: temporarily disabled, not offered, code intact", async () 
   // Registry still holds it (re-enable = drop one field), but no surface
   // offers it and no run can reach the dead endpoint.
   const all = await getTransforms();
-  expect(all.length).toBe(40);
+  expect(all.length).toBe(42);
   const cy = all.find((t) => t.key === "company-cyprus")!;
   expect(cy.disabled).toMatch(/HTTP 404 since 2026-10-26/);
   expect(cy.inputTypes).toContain("company");
@@ -2158,4 +2158,127 @@ test("asn-ipinfozip: domain/company → AS matches; 429 → quota note", async (
   (globalThis as any).fetch = async () => ({ ok: false, status: 429, json: async () => ({}) }) as any;
   const r2 = await (await findTransform("ip-ipinfozip"))!.run({ ...ipSeed }, {});
   expect(r2.note).toMatch(/IPINFO\.ZIP rate limit/);
+});
+
+// ---------- STIMPACK transforms (fixtures mirror LIVE shapes verified
+// 2026-12-27: zones meta/zones[], briefs briefs[], actors search returning
+// 0 rows, dossier /actors/gran-grif actor{...} + meta.canonical_url) ----------
+
+function stimpackStub(calls: string[]) {
+  (globalThis as any).fetch = async (url: string | URL) => {
+    const u = String(url); calls.push(u);
+    let body: any;
+    if (u.includes("/map/zones")) {
+      body = u.includes("Cincinnati")
+        ? { meta: { canonical_url: "https://stimpack.org/monitor/map" }, zone_count: 0, zones: [] }
+        : { meta: { source: "STIMPACK (stimpack.org)", access_tier: "public_open",
+                    canonical_url: "https://stimpack.org/monitor/map" },
+            map_deep_link: "https://stimpack.org/monitor/map?zone=port-au-prince&days=14",
+            zone_count: 2, zones: [
+              { id: "port-au-prince", name: "Port-au-Prince", zone_type: "commune",
+                parent_zone: "ouest", control_status: "contested", risk_level: "high",
+                lat: 18.5392, lon: -72.3364, updated_at: "2026-12-15T21:54:53Z",
+                controlling_actors: "Armed Forces of Haiti (primary), Viv Ansanm Coalition (shared)" },
+              { id: "bel-air", name: "Bel-Air", zone_type: "neighborhood",
+                parent_zone: "port-au-prince", control_status: "gang_controlled",
+                risk_level: "extreme", lat: 18.55, lon: -72.33,
+                controlling_actors: "Viv Ansanm Coalition (primary)" },
+            ] };
+    } else if (u.includes("/briefs")) {
+      body = { query: "Port-au-Prince", count: 1, briefs: [
+        { slug: "2026-12-27-cep", title: "CEP Misses Its Own Candidate-List Deadline",
+          bluf: "The CEP had not published its promised preliminary candidate list.",
+          published_at: "2026-12-27T11:00:50Z",
+          canonical_url: "https://stimpack.org/monitor/2026-12-27-cep" } ] };
+    } else if (u.includes("/actors/gran-grif")) {
+      body = { meta: { canonical_url: "https://stimpack.org/monitor/actors/gran-grif" },
+        actor: { id: "gran-grif", display_name: "Gran Grif", type: "gang",
+          aliases: ["Grand Grif", "Artibonite Gang"],
+          summary: "Lower Artibonite armed group based in Savien, led by Luckson Elan.",
+          sanctions: null,
+          relationships: [{ actor_id: null, actor_name: "", relation_type: "adversary" }] } };
+    } else if (u.includes("/actors?q=")) {
+      body = { meta: { canonical_url: "https://stimpack.org/monitor/topology" },
+               query: "Gran Grif", total_matched: 0, returned: 0, actors: [] };
+    } else if (u.includes("/actors/")) {
+      return { ok: false, status: 404, json: async () => ({}) } as any;
+    } else throw new Error("unexpected url " + u);
+    return { ok: true, status: 200, json: async () => body } as any;
+  };
+}
+
+test("location-stimpack: control zones + briefs, attribution, business false", async () => {
+  const calls: string[] = [];
+  stimpackStub(calls);
+  const t = (await findTransform("location-stimpack"))!;
+  expect(t.inputTypes).toEqual(["location"]);
+  expect(t.business).toBe(false);
+  expect(t.needsKey).toBeUndefined();
+  const r = await t.run({ id: "location:port-au-prince", type: "location", value: "Port-au-Prince",
+    label: "Port-au-Prince", properties: {}, source: "s" }, {});
+  const zones = r.entities.filter((e) => e.type === "location");
+  expect(zones.length).toBe(2);
+  const pap = zones.find((e) => e.value === "Port-au-Prince, Haiti")!;
+  expect(pap.properties.control_status).toBe("contested");
+  expect(pap.properties.risk_level).toBe("high");
+  expect(pap.lat).toBeCloseTo(18.5392);
+  expect(pap.url).toContain("stimpack.org/monitor/map");
+  expect(r.links.find((l) => l.to === pap.id)?.label).toBe("control zone: contested");
+  const brief = r.entities.find((e) => e.type === "document")!;
+  expect(brief.value).toContain("CEP Misses");
+  expect(brief.url).toBe("https://stimpack.org/monitor/2026-12-27-cep");
+  expect(r.entities.some((e) => e.type === "person")).toBe(false);
+  for (const e of r.entities) expect(e.properties.via).toMatch(/STIMPACK.*canonical-URL attribution/);
+  expect(r.note).toMatch(/2 control zones, 1 recent briefs/);
+  expect(calls[0]).toContain("/api/public/v1/map/zones?zone_query=Port-au-Prince&limit=10");
+});
+
+test("location-stimpack: non-Haiti location matches nothing, no throw", async () => {
+  const calls: string[] = [];
+  stimpackStub(calls);
+  const t = (await findTransform("location-stimpack"))!;
+  const r = await t.run({ id: "location:cincinnati", type: "location", value: "Cincinnati",
+    label: "Cincinnati", properties: {}, source: "s" }, {});
+  // briefs stub still returns the CEP brief; zones must be zero
+  expect(r.entities.filter((e) => e.type === "location").length).toBe(0);
+});
+
+test("actor-stimpack: slug dossier fallback, document only, no person entities", async () => {
+  const calls: string[] = [];
+  stimpackStub(calls);
+  const t = (await findTransform("actor-stimpack"))!;
+  expect(t.inputTypes).toEqual(["company", "person"]);
+  expect(t.business).toBe(false);
+  const r = await t.run({ id: "company:gran-grif", type: "company", value: "Gran Grif",
+    label: "Gran Grif", properties: {}, source: "s" }, {});
+  expect(r.entities.length).toBe(1);
+  const doc = r.entities[0];
+  expect(doc.type).toBe("document");
+  expect(doc.value).toBe("STIMPACK dossier: Gran Grif");
+  expect(doc.properties.actor_type).toBe("gang");
+  expect(doc.properties.aliases).toContain("Grand Grif");
+  expect(doc.url).toBe("https://stimpack.org/monitor/actors/gran-grif");
+  expect(doc.properties.via).toMatch(/STIMPACK/);
+  // Leaders named in dossiers are never person entities.
+  expect(r.entities.some((e) => e.type === "person")).toBe(false);
+  expect(r.note).toMatch(/document only, no person entities/);
+  expect(calls[0]).toContain("/api/v1/actors?q=Gran%20Grif&limit=5");
+  expect(calls[1]).toContain("/api/v1/actors/gran-grif");
+  // unknown actor → graceful empty via 404
+  const r2 = await t.run({ id: "company:nobody", type: "company", value: "Nobody Real",
+    label: "Nobody Real", properties: {}, source: "s" }, {});
+  expect(r2.entities).toEqual([]);
+  expect(r2.note).toMatch(/no STIMPACK Haiti actor dossier/);
+});
+
+test("stimpack: 429 → quota note; short query → no fetch", async () => {
+  (globalThis as any).fetch = async () => ({ ok: false, status: 429, json: async () => ({}) }) as any;
+  const r = await (await findTransform("location-stimpack"))!.run(
+    { id: "location:cap-haitien", type: "location", value: "Cap-Haïtien", label: "Cap-Haïtien", properties: {}, source: "s" }, {});
+  expect(r.entities).toEqual([]);
+  expect(r.note).toMatch(/STIMPACK rate limit \(60 req\/min\)/);
+  stubFetch(() => { throw new Error("should not fetch"); });
+  const r2 = await (await findTransform("actor-stimpack"))!.run(
+    { id: "company:ab", type: "company", value: "AB", label: "AB", properties: {}, source: "s" }, {});
+  expect(r2.note).toMatch(/too short/);
 });

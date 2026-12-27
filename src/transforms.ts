@@ -3201,6 +3201,174 @@ defs.push(await safeRun(
     }
   ));
 
+  // ---------- location / actor → Haiti tactical GIS + dossiers (STIMPACK) ----------
+  // Haiti security OSINT: 50 control zones, 28 corridors, daily briefs,
+  // 190+ actor dossiers. Keyless plain HTTPS GET, 60 req/min documented.
+  // Verified live 2026-12-27: /api/public/v1/map/zones?zone_query=
+  // (meta{canonical_url}, zones[{id,name,zone_type,parent_zone,
+  // control_status,risk_level,lat,lon,controlling_actors,notes}]),
+  // /api/v1/briefs?q= (briefs[{slug,title,bluf,published_at,
+  // canonical_url}]), /api/v1/actors/{slug} (actor{display_name,type,
+  // aliases,summary,…}). NOTE: /api/v1/actors?q= search returned 0 rows
+  // for every query live (even unfiltered) — actor lookup therefore tries
+  // search first, then falls back to the slugified dossier URL.
+  // No licence stated; public_open tier with canonical-URL attribution —
+  // every entity carries via + canonical url. Single-source editorial
+  // synthesis; Haiti-only (non-Haiti locations simply match nothing).
+  // PERSONAL DATA: dossiers name political/armed-group leaders — the
+  // dossier is emitted as a document entity ONLY, never person entities,
+  // and relationship names are never copied. business: false —
+  // geopolitical intel, not business data; Milton business-only recon
+  // must not gain it.
+  const stimpackQuota = (err: any) => /HTTP 429/.test(String(err?.message || ""))
+    ? "STIMPACK rate limit (60 req/min) — retry later" : null;
+  const STIMPACK_VIA = "STIMPACK (stimpack.org) — public_open, canonical-URL attribution";
+  defs.push(await safeRun(
+    {
+      key: "location-stimpack", label: "Haiti control zones & briefs · STIMPACK",
+      description: "Haiti tactical GIS for this location: matching control zones (status, risk, controlling actors) plus recent daily intelligence briefs mentioning it (STIMPACK, keyless). Haiti-only; other locations match nothing. Single-source editorial synthesis — verify before acting.",
+      inputTypes: ["location"],
+      business: false,
+    },
+    async (e) => {
+      const q = e.value.trim().slice(0, 80);
+      if (q.length < 3)
+        return { entities: [], links: [], note: "location name too short for STIMPACK search (min 3 characters)" };
+      let z: any;
+      try {
+        z = await fetchJson(
+          `https://stimpack.org/api/public/v1/map/zones?zone_query=${encodeURIComponent(q)}&limit=10`,
+          {}, 20000);
+      } catch (err: any) {
+        const qn = stimpackQuota(err);
+        if (qn) return { entities: [], links: [], note: qn };
+        throw err;
+      }
+      const entities: Entity[] = [], links: Elink[] = [];
+      const seenEnt = new Set<string>();
+      const add = (ent: Entity, label: string) => {
+        if (seenEnt.has(ent.id)) return;
+        seenEnt.add(ent.id); entities.push(ent);
+        links.push({ from: e.id, to: ent.id, label });
+      };
+      let zoneCount = 0;
+      for (const zone of (Array.isArray(z?.zones) ? z.zones : []).slice(0, 10)) {
+        const name = String(zone?.name || "").trim().slice(0, 90);
+        if (!name) continue;
+        const extra: Partial<Entity> = {
+          label: name.slice(0, 80),
+          properties: {
+            ...(zone.zone_type ? { zone_type: String(zone.zone_type).slice(0, 30) } : {}),
+            ...(zone.parent_zone ? { parent_zone: String(zone.parent_zone).slice(0, 60) } : {}),
+            ...(zone.control_status ? { control_status: String(zone.control_status).slice(0, 40) } : {}),
+            ...(zone.risk_level ? { risk_level: String(zone.risk_level).slice(0, 20) } : {}),
+            ...(zone.controlling_actors ? { controlling_actors: String(zone.controlling_actors).slice(0, 220) } : {}),
+            ...(zone.updated_at ? { updated_at: String(zone.updated_at).slice(0, 10) } : {}),
+            via: STIMPACK_VIA,
+          },
+          url: String(z?.map_deep_link || z?.meta?.canonical_url || "https://stimpack.org/monitor/map"),
+        };
+        if (Number.isFinite(Number(zone.lat))) extra.lat = Number(zone.lat);
+        if (Number.isFinite(Number(zone.lon))) extra.lon = Number(zone.lon);
+        add(mkEntity("location", `${name}, Haiti`, "stimpack", extra),
+            zone.control_status ? `control zone: ${String(zone.control_status).replace(/_/g, " ")}` : "control zone");
+        zoneCount++;
+      }
+      // Recent briefs mentioning the place — best-effort, never sinks zones.
+      let briefCount = 0, briefNote = "";
+      try {
+        const b = await fetchJson(
+          `https://stimpack.org/api/v1/briefs?q=${encodeURIComponent(q)}&limit=3`, {}, 20000);
+        for (const brief of (Array.isArray(b?.briefs) ? b.briefs : []).slice(0, 3)) {
+          const title = String(brief?.title || "").trim().slice(0, 140);
+          if (!title) continue;
+          add(mkEntity("document", title, "stimpack", {
+            label: title.slice(0, 80),
+            properties: {
+              ...(brief.published_at ? { published_at: String(brief.published_at).slice(0, 10) } : {}),
+              ...(brief.bluf ? { summary: String(brief.bluf).slice(0, 280) } : {}),
+              via: STIMPACK_VIA,
+            },
+            url: String(brief.canonical_url || "").trim() || undefined,
+          }), "mentioned in brief");
+          briefCount++;
+        }
+      } catch { briefNote = " — briefs unavailable"; }
+      if (!zoneCount && !briefCount)
+        return { entities, links, note: `no STIMPACK Haiti zones or briefs match "${q}" (Haiti-only source)` + briefNote };
+      return {
+        entities, links,
+        note: `${zoneCount} control zones, ${briefCount} recent briefs for "${q}" (STIMPACK Haiti GIS)` + briefNote,
+      };
+    }
+  ));
+
+  defs.push(await safeRun(
+    {
+      key: "actor-stimpack", label: "Haiti actor dossier · STIMPACK",
+      description: "Sanitized public OSINT dossier document for this Haitian actor/institution name (STIMPACK, keyless). Document entity only — leaders named in dossiers are never emitted as person entities. Single-source editorial synthesis.",
+      inputTypes: ["company", "person"],
+      business: false,
+    },
+    async (e) => {
+      const q = e.value.trim().slice(0, 80);
+      if (q.length < 3)
+        return { entities: [], links: [], note: "actor name too short for STIMPACK lookup (min 3 characters)" };
+      const entities: Entity[] = [], links: Elink[] = [];
+      const seenEnt = new Set<string>();
+      const addDossier = (actor: any, canonical: string) => {
+        const name = String(actor?.display_name || actor?.name || "").trim().slice(0, 90);
+        if (!name) return false;
+        const ent = mkEntity("document", `STIMPACK dossier: ${name}`, "stimpack", {
+          label: `Dossier: ${name}`.slice(0, 80),
+          properties: {
+            ...(actor.type ? { actor_type: String(actor.type).slice(0, 40) } : {}),
+            ...(Array.isArray(actor.aliases) && actor.aliases.length
+              ? { aliases: actor.aliases.map(String).slice(0, 5).join(", ").slice(0, 140) } : {}),
+            ...(actor.summary ? { summary: String(actor.summary).slice(0, 280) } : {}),
+            ...(actor.sanctions ? { sanctions: String(actor.sanctions).slice(0, 120) } : {}),
+            via: STIMPACK_VIA,
+          },
+          url: canonical || undefined,
+        });
+        if (seenEnt.has(ent.id)) return false;
+        seenEnt.add(ent.id); entities.push(ent);
+        links.push({ from: e.id, to: ent.id, label: "actor dossier" });
+        return true;
+      };
+      // 1) Directory search (returned 0 rows for every query live
+      // 2026-12-27; kept first so it works if the directory fills in).
+      try {
+        const s = await fetchJson(
+          `https://stimpack.org/api/v1/actors?q=${encodeURIComponent(q)}&limit=5`, {}, 20000);
+        for (const actor of (Array.isArray(s?.actors) ? s.actors : []).slice(0, 5))
+          addDossier(actor, String(s?.meta?.canonical_url || "https://stimpack.org/monitor/topology"));
+      } catch (err: any) {
+        const qn = stimpackQuota(err);
+        if (qn) return { entities: [], links: [], note: qn };
+        // search failure falls through to the slug dossier
+      }
+      // 2) Slug dossier fallback — the path verified live.
+      if (!entities.length) {
+        try {
+          const d = await fetchJson(
+            `https://stimpack.org/api/v1/actors/${encodeURIComponent(slug(q))}`, {}, 20000);
+          if (d?.actor) addDossier(d.actor, String(d?.meta?.canonical_url || ""));
+        } catch (err: any) {
+          const qn = stimpackQuota(err);
+          if (qn) return { entities: [], links: [], note: qn };
+          if (!/HTTP 404/.test(String(err?.message || ""))) throw err;
+        }
+      }
+      return {
+        entities, links,
+        note: entities.length
+          ? `${entities.length} STIMPACK actor dossier${entities.length === 1 ? "" : "s"} for "${q}" (document only, no person entities)`
+          : `no STIMPACK Haiti actor dossier matches "${q}"`,
+      };
+    }
+  ));
+
   return defs;
 }
 

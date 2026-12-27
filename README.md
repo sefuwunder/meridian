@@ -4,9 +4,9 @@ Start from any entity — a domain, an IP, a company name, a person — and grow
 an investigation graph by running **transforms**. Each transform takes one
 entity and fans out into new entities connected by labeled links, Maltego-style.
 
-`meridian` ships **40 transforms** over free and keyless sources (Shodan
+`meridian` ships **42 transforms** over free and keyless sources (Shodan
 InternetDB, Cert Spotter, mnemonic passive DNS, IPQuery, urlscan.io, GLEIF,
-TradeRegister.fi, Open Company Graph, SEC EDGAR, OpenAlex, OpenFEC, OpenStreetMap, adsb.lol, CompanyRegistryAPI.com, W System, RegBase, crt.name, VPNDetection, Ironflow, FreeSpy, Vendor History, Captain Drawdown, Orelys, Baltic Firms, ChangedOn, IPINFO.ZIP) plus four keyed ones
+TradeRegister.fi, Open Company Graph, SEC EDGAR, OpenAlex, OpenFEC, OpenStreetMap, adsb.lol, CompanyRegistryAPI.com, W System, RegBase, crt.name, VPNDetection, Ironflow, FreeSpy, Vendor History, Captain Drawdown, Orelys, Baltic Firms, ChangedOn, IPINFO.ZIP, STIMPACK) plus four keyed ones
 (Exa web search, Parallel FindAll, Helius Solana scan, PatentRef — keys on the Keys screen, never committed; OpenAlex and Baltic Firms take optional free keys that raise their allowances — Baltic Firms runs keyless on a 3/day trial, 100/month with the free key).
 A unified **entity search** sits in the top bar: type anything, the type is
 auto-detected (IP, email, phone, URL, domain…), and results drop straight onto
@@ -243,6 +243,8 @@ document 📄, analyst note 📝. Entity ids are deterministic
 | `ip-ipinfozip` | ip | geo/ASN/company/hosted domains/netblock + VPN/proxy/Tor/hosting flags, threat score (IPINFO.ZIP, keyless; abuse contacts not emitted) |
 | `as-ipinfozip` | as | upstream/peer/downstream AS neighbours + announced prefixes (IPINFO.ZIP, keyless) |
 | `asn-ipinfozip` | domain, company | autonomous systems behind this name/domain (IPINFO.ZIP search, keyless) |
+| `location-stimpack` | location | Haiti control zones (status/risk/controlling actors) + recent daily briefs mentioning the place (STIMPACK, keyless; Haiti-only, editorial synthesis) |
+| `actor-stimpack` | company, person | Haiti actor/institution dossier as a document entity (STIMPACK, keyless; leaders never emitted as person entities) |
 | `ip-vpndetection` | ip | VPN / Tor / relay / anycast flags + ASN + location (VPNDetection, keyless) |
 | `wallet-fills` | wallet | recent Hyperliquid fills for a wallet, last 24h (Ironflow, keyless, 100 credits/day) |
 | `wallet-helius` | wallet 🔑 | Solana wallet history scan — SOL/token activity (Helius Parsed Events, keyed-free, ~11 credits/run) |
