@@ -53,9 +53,9 @@ test("detectEntityType: ip, email, phone, url, domain, netblock, fallback", () =
 
 // ---------- transform registry ----------
 
-test("registry: 42 transforms, all well-formed", async () => {
+test("registry: 43 transforms, all well-formed", async () => {
   const ts = await getTransforms();
-  expect(ts.length).toBe(42);
+  expect(ts.length).toBe(43);
   const keys = new Set<string>();
   for (const t of ts) {
     expect(t.key.length).toBeGreaterThan(0);
@@ -102,7 +102,7 @@ const EXPECTED_BUSINESS_TRANSFORMS = [
   "company-sudokn", "company-traderegister", "company-opencograph",
   "domain-opencograph", "location-places",
   "company-companyregistry", "company-wsystem", "company-regbase",
-  "company-balticfirms", "company-changedon",
+  "company-balticfirms", "company-changedon", "company-treg",
   "ip-vpndetection", "wallet-fills", "wallet-helius",
   "company-patents",
   "company-vendorhistory", "company-cdr",
@@ -124,7 +124,7 @@ test("company-cyprus: temporarily disabled, not offered, code intact", async () 
   // Registry still holds it (re-enable = drop one field), but no surface
   // offers it and no run can reach the dead endpoint.
   const all = await getTransforms();
-  expect(all.length).toBe(42);
+  expect(all.length).toBe(43);
   const cy = all.find((t) => t.key === "company-cyprus")!;
   expect(cy.disabled).toMatch(/HTTP 404 since 2026-10-26/);
   expect(cy.inputTypes).toContain("company");
@@ -2281,4 +2281,43 @@ test("stimpack: 429 → quota note; short query → no fetch", async () => {
   const r2 = await (await findTransform("actor-stimpack"))!.run(
     { id: "company:ab", type: "company", value: "AB", label: "AB", properties: {}, source: "s" }, {});
   expect(r2.note).toMatch(/too short/);
+});
+
+// ---------- company-treg (fixture mirrors docs shape verified 2026-12-29) ----------
+test("company-treg: enrichment, company tools only, emails/phone dropped", async () => {
+  const calls: { url: string; opts: any }[] = [];
+  (globalThis as any).fetch = async (url: string, opts: any) => {
+    calls.push({ url: String(url), opts });
+    return { ok: true, status: 200, json: async () => ({
+      name: "Acme Scheduling", domain: "acme.example", website: "https://acme.example",
+      description: "Scheduling software", industry: "Software", employees: "11-50",
+      founded: 2018, address: "1 Main St, Cincinnati, OH", country: "United States",
+      linkedin_url: "https://www.linkedin.com/company/acme-scheduling",
+      revenue: "$1M-$10M", naics: "541511", phone: "+1 513-555-0100",
+      emails: ["ceo@acme.example"], technologies: ["React"], funding_total: 2000000,
+    }) } as any;
+  };
+  try {
+    const t = await findTransform("company-treg");
+    expect(t?.business).toBe(true);
+    const seed = { id: "domain:acme.example", type: "domain", value: "acme.example", label: "acme.example", properties: {}, source: "s" } as const;
+    const r = await t!.run(seed as any, { treg: "test-key" });
+    expect(calls.length).toBe(1);
+    expect(calls[0].url).toBe("https://treg.to/call/treg.companies.enrich:free");
+    expect(calls[0].opts.headers["X-Treg-Token"]).toBe("test-key");
+    expect(JSON.parse(calls[0].opts.body)).toEqual({ domain: "acme.example" });
+    const types = r.entities.map((e) => e.type).sort();
+    expect(types).toEqual(["company", "domain", "location", "url"]);
+    const blob = JSON.stringify(r.entities);
+    expect(blob).not.toContain("ceo@acme.example");
+    expect(blob).not.toContain("513-555-0100");
+    expect(r.entities.find((e) => e.type === "location")?.value).toContain("Cincinnati");
+    // no key → note, no call
+    calls.length = 0;
+    const r2 = await t!.run(seed as any, {});
+    expect(calls.length).toBe(0);
+    expect(r2.note).toMatch(/free key/);
+  } finally {
+    (globalThis as any).fetch = realFetch;
+  }
 });

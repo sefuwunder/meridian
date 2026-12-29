@@ -2943,6 +2943,98 @@ defs.push(await safeRun(
     }
   ));
 
+  // ---------- company/domain → company enrichment (Treg) ----------
+  // Treg Free company enrichment (treg.to), keyed-free tier opened
+  // 2026-12-28: 30 free calls/day on treg.companies.enrich:free, the
+  // :free suffix is mandatory here so a call can never convert to paid
+  // (free calls stop at the limit). Verified from the vendor docs
+  // 2026-12-29: POST {domain} (or {name}) with X-Treg-Token returns
+  // name/domain/website/description/industry/employees/founded/
+  // location/address/country/linkedin_url/revenue/naics/company_type/
+  // keywords/technologies/funding_total. Accuracy is uneven (vendor's
+  // own sample carried a wrong description) — properties are labelled
+  // as vendor data, not register facts.
+  // COMPANY TOOLS ONLY (user scope, 2026-12-29): the same gateway sells
+  // people/email/LinkedIn-profile tools; none are wired, and the
+  // emails/phone fields enrichment returns are NEVER emitted.
+  // [address-data] — HQ address emitted as a location when present.
+  defs.push(await safeRun(
+    {
+      key: "company-treg", label: "Company enrichment · Treg",
+      description: "Company profile enrichment via Treg Free [address-data]: industry, headcount, founded, HQ address, revenue band, NAICS, technologies, funding. 30 free calls/day; needs a free Treg key in Settings → Keys. Company tools only — no people/email data is requested or emitted. Vendor-aggregated data, accuracy uneven.",
+      inputTypes: ["company", "domain"],
+      business: true,
+      needsKey: "treg",
+    },
+    async (e, keys) => {
+      const apiKey = (keys.treg || "").trim();
+      if (!apiKey)
+        return { entities: [], links: [], note: "Treg enrichment needs a free key — add TREG_API_KEY in Settings → Keys (treg.to/free/company-data-api)" };
+      const q = e.value.trim().slice(0, 100);
+      const body = e.type === "domain" ? { domain: q.toLowerCase() } : { name: q };
+      let s: any;
+      try {
+        s = await fetchJson("https://treg.to/call/treg.companies.enrich:free", {
+          method: "POST",
+          headers: { "X-Treg-Token": apiKey, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        }, 25000);
+      } catch (err: any) {
+        const m = /HTTP (429|402|403)/.exec(String(err?.message || ""));
+        if (m) return { entities: [], links: [], note: `Treg free-tier limit or key rejected (HTTP ${m[1]}) — 30 free enrichment calls/day, resets 00:00 UTC; calls never convert to paid` };
+        throw err;
+      }
+      const c = s?.company || s?.result || s?.data || s;
+      const name = String(c?.name || "").trim();
+      if (!name)
+        return { entities: [], links: [], note: `no Treg enrichment match for "${q}"` };
+      const entities: Entity[] = [], links: Elink[] = [];
+      const props: Record<string, string> = { via: "Treg Free company enrichment (treg.to) — vendor-aggregated, verify before relying" };
+      const put = (k: string, v: any) => {
+        const s2 = Array.isArray(v) ? v.filter(Boolean).join(", ") : String(v ?? "").trim();
+        if (s2) props[k] = s2.slice(0, 300);
+      };
+      put("description", c.description);
+      put("industry", c.industry);
+      put("industry category", c.industry_category);
+      put("employees", c.employees);
+      put("headcount growth", c.headcount_growth);
+      put("founded", c.founded);
+      put("revenue", c.revenue);
+      put("NAICS", c.naics);
+      put("company type", c.company_type);
+      put("keywords", c.keywords);
+      put("technologies", c.technologies);
+      put("funding total", c.funding_total);
+      put("country", c.country);
+      // emails/phone deliberately dropped — company tools only.
+      const compEnt = mkEntity("company", name, "treg", { properties: props });
+      entities.push(compEnt);
+      if (compEnt.id !== e.id) links.push({ from: e.id, to: compEnt.id, label: "enriched as" });
+      const domain = String(c.domain || "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/$/, "");
+      if (domain && domain.includes(".")) {
+        const dEnt = mkEntity("domain", domain, "treg");
+        entities.push(dEnt);
+        links.push({ from: compEnt.id, to: dEnt.id, label: "domain" });
+      }
+      const address = String(c.address || c.location || "").trim();
+      if (address) {
+        const lEnt = mkEntity("location", address, "treg", {
+          properties: { via: "Treg Free company enrichment — HQ address (vendor data)" },
+        });
+        entities.push(lEnt);
+        links.push({ from: compEnt.id, to: lEnt.id, label: "HQ address" });
+      }
+      const linkedin = String(c.linkedin_url || "").trim();
+      if (/^https:\/\/[^\s]*linkedin\.com\/company\//.test(linkedin)) {
+        const uEnt = mkEntity("url", linkedin, "treg");
+        entities.push(uEnt);
+        links.push({ from: compEnt.id, to: uEnt.id, label: "LinkedIn company page" });
+      }
+      return { entities, links, note: `Treg enrichment: ${name}${props.industry ? ` · ${props.industry}` : ""}${props.employees ? ` · ${props.employees} employees` : ""} (vendor data)` };
+    }
+  ));
+
   // ---------- ip / as / search → IP intelligence (IPINFO.ZIP) ----------
   // Free IP intelligence (ipinfo.zip — not ipinfo.io), weekly rebuilds.
   // Verified live 2026-12-26: /api/{ip} (flags, threat, company, asn +

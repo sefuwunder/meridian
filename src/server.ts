@@ -382,6 +382,7 @@ const server = Bun.serve({
             if (t.needsKey === "patentref") keys.patentref = resolveKey("PATENTREF_API_KEY");
             if (t.needsKey === "openalex") keys.openalex = resolveKey("OPENALEX_API_KEY");
             if (t.needsKey === "balticfirms") keys.balticfirms = resolveKey("BALTICFIRMS_API_KEY");
+            if (t.needsKey === "treg") keys.treg = resolveKey("TREG_API_KEY");
             const r = await t.run(target, keys);
             const have = new Set(inv.entities.map((x: Entity) => x.id));
             let addedE = 0, addedL = 0;

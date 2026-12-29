@@ -93,6 +93,14 @@ export const KEY_DEFS: KeyDef[] = [
     benefit: "raises the Baltic Firms quota (company-balticfirms: LT/LV/EE company registers) from the 3 requests/day keyless trial to 100 requests/month",
     signup: "https://www.balticfirms.eu/en/developers",
     signupLabel: "free key by email registration at balticfirms.eu/en/developers",
+  },
+  {
+    id: "TREG_API_KEY",
+    name: "Treg",
+    required: false,
+    benefit: "enables company-treg company enrichment (30 free calls/day on the :free route; company tools only, never people/email tools)",
+    signup: "https://treg.to/free/company-data-api",
+    signupLabel: "free key at treg.to/free/company-data-api",
   }
 ];
 
